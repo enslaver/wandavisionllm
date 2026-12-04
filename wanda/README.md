@@ -15,7 +15,8 @@ Wanda 127.0.0.1:8790 behind Caddy :443 / :80
   processes by memory), GPU, routing modes, and any on/off flags you define.
 - **Tier cards** — a tier marked `local = no` in tiers.conf gets a cloud-only card (where its requests go, no Load / Unload). Live state (UNLOADED / LOADING / IDLE / PREFILL / GENERATING), decode or prefill
   tok/s, TTFT, MTP acceptance, cache hit, 5-minute stats, lifetime tokens, memory + session bank,
-  idle → unload countdown, the request in flight, Load / Unload buttons.
+  idle → unload countdown, the request in flight, Load / Unload buttons, and a per-tier route switch
+  (auto / local-only / cloud-only; `~/.ultron/route-mode-<tier>`) that overrides the global Route for that tier.
 - **Throughput trace** — 10 minutes per tier; each completed request is a bar over its real span.
 - **Traffic flow** — agents (Claude Code, pi, Hermes, opencode, …, labelled by Tailscale name) →
   LiteLLM → local tiers or cloud combos, over the last hour.

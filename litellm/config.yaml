@@ -56,6 +56,13 @@ litellm_settings:
   # openai/ deployment. ultron_admit.patch_omniroute_chat_bridge does that for the cloud endpoint only.
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
+  # LiteLLM 1.110+ answers Claude Code auto mode's server-side safety checks itself
+  # ({safeguards: [{type: dangerous_tool_use}]} inside the session's own requests): it runs its
+  # bundled classifier prompt through this model (30 s budget) and returns safeguard_results, so
+  # sessions behind the gateway stay eligible and Claude Code doesn't send separately billed
+  # classifier calls. Generated from tiers.conf [routing] helper: an always-loaded tier, so no cold
+  # load sits in the middle of a permission decision. Older LiteLLMs ignore the key.
+  # __TIERS_SAFEGUARDS__
   # Optional: POST /decide/v1/systemone forwarded to a Decisions API behind the LiteLLM key.
   # ultron_admit fills in "model" (ULTRON_DECISIONS_MODEL) when the body has none; ultron_stats logs
   # it as cloud/decisions. Billed per call by that service. Uncomment and set DECISIONS_API_KEY in

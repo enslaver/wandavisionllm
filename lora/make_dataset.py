@@ -27,6 +27,7 @@ import re
 import sys
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "litellm"))
@@ -191,6 +192,19 @@ def judge(prompt_msgs, cand):
     return out.strip().split()[-1].strip(".*").upper() == "YES" if out.strip() else False
 
 
+def trace_files(args):
+    """Each argument as a path; a directory becomes its *.json files, newest first (so --max-points samples the
+    current model's traces first). Directories, because a big trace folder overflows the shell's argument list."""
+    out = []
+    for a in args:
+        p = Path(a).expanduser()
+        if p.is_dir():
+            out += [str(f) for f in sorted(p.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)]
+        elif p.is_file():
+            out.append(str(p))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("traces", nargs="+")
@@ -200,6 +214,7 @@ def main():
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--max-per-sig", type=int, default=2, help="failure points kept per identical failed call")
     ap.add_argument("--valid", type=float, default=0.1, help="share of examples held out, whole conversations at a time")
+    ap.add_argument("--max-points", type=int, default=0, help="sample at most this many new points per run (0 = all)")
     ap.add_argument("--no-sample", action="store_true", help="only use points already in the cache")
     a = ap.parse_args()
     global TIER
@@ -214,7 +229,7 @@ def main():
     stats = {"traces": 0, "other_tier": 0, "points": 0, "kept": 0, "no_pass": 0, "poisoned": 0, "duplicate": 0,
              "too_long": 0, "uncached": 0}
     tok, limit = seq_limit()
-    for tp in a.traces:
+    for tp in trace_files(a.traces):
         tr = json.load(open(tp))
         if tr.get("tier", a.tier) != a.tier:
             stats["other_tier"] += 1
@@ -241,11 +256,14 @@ def main():
             if key not in cache and a.no_sample:  # e.g. CACHE_FROM after the conversation grew: its prompts changed
                 stats["uncached"] += 1
                 continue
+            if key not in cache and a.max_points and stats.get("sampled", 0) >= a.max_points:
+                stats["uncached"] += 1  # over --max-points: left for a later run (the cache resumes it)
+                continue
             if key not in cache:
-                cands = []
-                for _ in range(a.k):
-                    th, ct, calls = chat(prompt, tl, 2048, a.temperature)
-                    cands.append({"think": th, "content": ct, "calls": calls})
+                stats["sampled"] = stats.get("sampled", 0) + 1
+                with ThreadPoolExecutor(max_workers=max(1, a.k)) as ex:  # Splash batches concurrent streams: K samples cost ~one
+                    outs = list(ex.map(lambda _: chat(prompt, tl, 2048, a.temperature), range(a.k)))
+                cands = [{"think": th, "content": ct, "calls": calls} for th, ct, calls in outs]
                 prev = {sig({"function": c["function"]}) for m in prompt[-6:] for c in m.get("tool_calls") or []}
                 for c in cands:
                     ok = bool(c["calls"]) and all(x["name"] in names for x in c["calls"])

@@ -385,12 +385,22 @@ def lock_swapping(tier: str | None) -> bool:
     return tier in _lockable() and bool(_read_word(TIER_SWAP_FILE))
 
 
-def route_mode() -> str:
+def _route_file(path: str) -> str:
     try:
-        mode = open(ROUTE_MODE_FILE).read().strip().lower()
+        mode = open(path).read().strip().lower()
     except OSError:
         return "auto"
     return mode if mode in ("auto", "local-only", "cloud-only") else "auto"
+
+
+def route_mode(tier: str | None = None) -> str:
+    """Global ~/.ultron/route-mode, unless the tier has its own switch (~/.ultron/route-mode-<tier>, set from
+    Wanda's tier card) that isn't `auto`: a per-tier cloud-only / local-only wins over the global one."""
+    if tier:
+        own = _route_file(f"{ROUTE_MODE_FILE}-{tier}")
+        if own != "auto":
+            return own
+    return _route_file(ROUTE_MODE_FILE)
 
 
 def _get_json(url: str, timeout: float = 1.5) -> Any:
@@ -958,7 +968,12 @@ class Admission:
             return None
         h = _headers(data)
         x_route = h.get("x-route", "").strip().lower()
-        rmode = route_mode()
+        rmode = route_mode(tier)
+        # The name picks the path: claude-* ids and aliases follow the route switches, cloud/<tier> is always
+        # cloud, and ultron/<tier> is never sent to cloud by a cloud-only switch.
+        ultron_named = str(model or "").lower().startswith("ultron/")
+        if ultron_named and rmode == "cloud-only":
+            rmode = "auto"
         ident = pin_identity(data, tier)
         req_tier = tier
         swapping = lock_swapping(tier)
@@ -969,6 +984,9 @@ class Admission:
         async with self.lock:
             pins.expire(now)
             pin = pins.get(pin_mode, ident["key"])
+            if (ultron_named and pin is not None and pin["target"].startswith("cloud/")
+                    and pin["rule"].startswith("route-mode:") and route_mode(tier) == "cloud-only"):
+                pin = None  # a cloud-only pin made via claude-* must not catch ultron/<tier>
             if (pin is not None and pin["target"].startswith("ultron/")
                     and (tier != req_tier or (tier_lock() and req_tier in _lockable()))):
                 pin = dict(pin, target=f"ultron/{tier}")  # lock moved the conversation onto the locked tier
@@ -1125,7 +1143,7 @@ class UltronAdmit(CustomLogger):  # type: ignore[misc,valid-type]
         try:  # any admit mode: router_settings.fallbacks would send a failed local request to cloud
             if str(call_type) == "pass_through_endpoint":
                 pass  # no router, and this dict is the body sent upstream
-            elif _headers(data).get("x-route", "").strip().lower() == "private" or route_mode() == "local-only":
+            elif _headers(data).get("x-route", "").strip().lower() == "private" or route_mode(tier_for(str(data.get("model") or ""))) == "local-only":
                 data["disable_fallbacks"] = True
         except Exception as exc:
             _log({"ts": time.time(), "error": "fallbacks: " + repr(exc)})
@@ -1656,13 +1674,16 @@ def drop_empty_tool_calls(messages: list[Any], tools: Any = None) -> list[Any]:
 
 def patch_blank_delta_blocks() -> bool:
     """Make AnthropicStreamWrapper ignore empty deltas when deciding to open a block. Idempotent."""
-    try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.streaming_iterator import (
-            AnthropicStreamWrapper,
-        )
-        orig = AnthropicStreamWrapper._should_start_new_content_block
-    except Exception:  # tests without litellm, or a LiteLLM that moved it
-        return False
+    try:  # 1.110 moved the messages bridge out of experimental_pass_through; both classes carry the two methods
+        from litellm.llms.anthropic.messages.adapters.streaming_iterator import AnthropicStreamWrapper
+    except Exception:
+        try:
+            from litellm.llms.anthropic.experimental_pass_through.adapters.streaming_iterator import (
+                AnthropicStreamWrapper,
+            )
+        except Exception:  # tests without litellm, or a LiteLLM that moved it
+            return False
+    orig = AnthropicStreamWrapper._should_start_new_content_block
     if getattr(orig, "_ultron", False):
         return True
 
@@ -1688,9 +1709,12 @@ def _reasoning_content_tiers() -> tuple[str, ...]:
 
 
 def patch_hosted_vllm_reasoning() -> bool:
-    """Keep `reasoning_content` on assistant messages for the tiers that ask for it (tiers.conf).
-    LiteLLM's hosted_vllm
-    _transform_messages pops it (and thinking_blocks) from every assistant turn. Idempotent."""
+    """Keep `reasoning_content` on assistant messages for the tiers that ask for it (tiers.conf) and drop it
+    for the rest. LiteLLM changed direction at 1.110: 1.102 hosted_vllm _transform_messages popped it (and
+    thinking_blocks) from every assistant turn, so the patch re-adds it for the keep tiers; 1.110+ keeps a str
+    reasoning_content for every tier, so the patch pops it for the other tiers instead (the deployment hook
+    already folded their thinking into content as a leading <think> block). Net behaviour is the same on
+    either LiteLLM. Idempotent."""
     try:
         from litellm.llms.hosted_vllm.chat.transformation import HostedVLLMChatConfig
         orig = HostedVLLMChatConfig._transform_messages
@@ -1698,32 +1722,57 @@ def patch_hosted_vllm_reasoning() -> bool:
         return False
     if getattr(orig, "_ultron", False):
         return True
+    # Which direction this LiteLLM went is probed, not version-sniffed: the symbol that did the pop moved.
+    if hasattr(HostedVLLMChatConfig, "_strip_reasoning_content"):
+        legacy = True
+    else:
+        try:
+            probe = orig(HostedVLLMChatConfig(),
+                         [{"role": "assistant", "content": "x", "reasoning_content": "P"}], "ultron-probe")
+            legacy = isinstance(probe, list) and not any(isinstance(m, dict) and m.get("reasoning_content")
+                                                         for m in probe)
+        except Exception:
+            legacy = True  # older than the keep behaviour: pop-everything was the norm
 
     def _transform_messages(self, messages, model, is_async=False):
-        keep = []
         try:
-            if str(model).split("/")[-1] in _reasoning_content_tiers():
-                keep = [(i, m["reasoning_content"]) for i, m in enumerate(messages)
-                        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("reasoning_content")]
+            keep = str(model).split("/")[-1] in _reasoning_content_tiers()
         except Exception:
-            keep = []
+            keep = False
+        saved = []
+        if legacy and keep:
+            try:
+                saved = [(i, m["reasoning_content"]) for i, m in enumerate(messages)
+                         if isinstance(m, dict) and m.get("role") == "assistant" and m.get("reasoning_content")]
+            except Exception:
+                saved = []
         result = orig(self, messages, model, is_async)
-        if not keep:
-            return result
 
         def restore(out):
-            for i, r in keep:
+            for i, r in saved:
                 try:
                     out[i]["reasoning_content"] = r
                 except Exception:
                     pass
             return out
 
+        def drop(out):
+            for m in out if isinstance(out, list) else []:
+                try:
+                    if isinstance(m, dict) and m.get("role") == "assistant":
+                        m.pop("reasoning_content", None)
+                except Exception:
+                    pass
+            return out
+
+        post = restore if legacy else (drop if not keep else None)
+        if post is None:
+            return result
         if asyncio.iscoroutine(result):
             async def waited():
-                return restore(await result)
+                return post(await result)
             return waited()
-        return restore(result)
+        return post(result)
 
     _transform_messages._ultron = True  # type: ignore[attr-defined]
     HostedVLLMChatConfig._transform_messages = _transform_messages
@@ -1734,7 +1783,7 @@ HOSTED_VLLM_REASONING_PATCHED = patch_hosted_vllm_reasoning()
 
 
 # ----------------------------------------------------------------------------- OmniRoute /v1/messages bridge
-# LiteLLM 1.102.1 sends /v1/messages for an openai/ deployment to the upstream /v1/responses. OmniRoute's
+# LiteLLM (1.102.1 through 1.110) sends /v1/messages for an openai/ deployment to the upstream /v1/responses. OmniRoute's
 # /v1/responses drops `name` from gemini function_call items, so the client gets a tool_use with the right
 # input and name "" (a coding agent via cloud/sonnet, 2026-10-02). It also adds its memory_* tools there in
 # chat format, which some upstreams reject (422 "tools[1]: missing field `name`"). /v1/chat/completions has
@@ -1755,16 +1804,24 @@ def cloud_endpoint(api_base: Any) -> bool:
 
 def patch_omniroute_chat_bridge() -> bool:
     """Send /v1/messages for the cloud endpoint's deployments through chat/completions. Idempotent."""
-    try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.handler import (
+    try:  # 1.110 moved the bridges out of experimental_pass_through
+        from litellm.llms.anthropic.messages.adapters.handler import (
             LiteLLMMessagesToCompletionTransformationHandler as ChatBridge,
         )
-        from litellm.llms.anthropic.experimental_pass_through.responses_adapters.handler import (
+        from litellm.llms.anthropic.messages.responses_adapters.handler import (
             LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
         )
-        orig = ResponsesBridge.anthropic_messages_handler
-    except Exception:  # tests without litellm, or a LiteLLM that moved it
-        return False
+    except Exception:
+        try:
+            from litellm.llms.anthropic.experimental_pass_through.adapters.handler import (
+                LiteLLMMessagesToCompletionTransformationHandler as ChatBridge,
+            )
+            from litellm.llms.anthropic.experimental_pass_through.responses_adapters.handler import (
+                LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
+            )
+        except Exception:  # tests without litellm, or a LiteLLM that moved it
+            return False
+    orig = ResponsesBridge.anthropic_messages_handler
     if getattr(orig, "_ultron", False):
         return True
 

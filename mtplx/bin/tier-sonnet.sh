@@ -1,27 +1,25 @@
 #!/bin/zsh
-# tier-sonnet.sh <port> — the "sonnet" tier: Swift 1.5 Qwen3.8-27B (ukisai, GSQ-RCO IQ3_XXS GGUF with an MTP head,
-# ~10.4 GB), everyday coding and tool calling. Served by Splash like the opus tier (see tier-opus.sh for how Splash
-# differs from mtplx). Text only: it has no vision tower, so tiers.conf says vision = no and an image aimed at
-# sonnet is answered by the [routing] vision tier. Started and stopped by llama-swap (ttl 600 s, check_endpoint
-# /ready). Swap the model: change MODEL below. The mtplx alternate (Qwen3.5-9B, sees images) is tier-sonnet-mtplx.sh;
-# its header says how to switch back.
+# tier-sonnet.sh <port> — the "sonnet" tier: fast tool-calling coder, Qwen3.6-35B-A3B (MoE, 3B active per token) on
+# Splash. Text only here (--language-only): tiers.conf says vision = no and an image aimed at sonnet is answered by
+# the [routing] vision tier. Started and stopped by llama-swap (ttl 600 s, check_endpoint /ready). Swap the model:
+# change MODEL below. Alternates: tier-sonnet-swift.sh (Swift 1.5 Qwen3.8-27B on Splash, the previous example),
+# tier-sonnet-mtplx.sh (Qwen3.5-9B on mtplx, sees images; its header says how to switch).
 #
-# On the reference Mac Swift scored 8/8 reasoning, 8/8 tools, 8/8 coding at 109 tok/s on litellm/bench.py; the
-# Qwen3.5-9B it replaced scored 4/8, 8/8, 3/8 at 146 tok/s, and 3 of 10 runs of a stall test hit max_tokens
-# where Swift hit it once.
-# Differences from an mtplx tier: reasoning_effort is read by Splash itself (tiers.conf reasoning_effort = yes; no
+# Model: unsloth's UD-Q3_K_S GGUF (15.4 GB) with the incoai DFlash2 draft. On the reference Mac a 15.4 GB IQ3_M build
+# of the same model ran beside opus and haiku: ~15 GB footprint, 20 s cold load, 73,713-token context at
+# --max-memory 18G (the cap bounds the KV), 23/24 on litellm/bench.py at a median 191 tok/s.
+# Differences from an mtplx tier: Splash reads reasoning_effort itself (tiers.conf reasoning_effort = yes; no
 # mtplx_effort.py wrapper, no loop guard, no session bank), reasoning_content rides in the history
-# (reasoning_content = yes), there are no server-side sampling defaults (the admission hook sends temperature 0.6,
-# max_tokens 32768 and repetition_penalty 1.1 when a request sets none), and the context is limited by --max-memory
-# (about 128K at 16G; the cache is not kept on disk).
-# Get the model before the first request (llama-swap's health check would time out on a download):
-#   uvx --from huggingface_hub hf download ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF
-# Pin the model with --revision <commit> once you have it cached: no Hub lookups, no surprise model change when
-# the repo moves.
+# (reasoning_content = yes), and the admission hook sends temperature 0.6 and max_tokens 32768 when a request sets none.
+# Get the model and draft before the first request (llama-swap's health check would time out on a download):
+#   uvx --from huggingface_hub hf download unsloth/Qwen3.6-35B-A3B-GGUF Qwen3.6-35B-A3B-UD-Q3_K_S.gguf
+#   uvx --from huggingface_hub hf download incoai/Qwen3.6-35B-A3B-DFlash2
+# Pin both with --revision / --draft-revision <commit> once cached: no Hub lookups, no surprise model change.
 PORT=${1:?usage: tier-sonnet.sh <port> [extra splash serve flags]}; shift
 EXTRA=("$@")           # benchmarking / one-off overrides; llama-swap passes none
 TIER=${TIER:-sonnet}   # llama-swap sets TIER from tiers.conf
-MODEL="ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF:IQ3_XXS-mtp"   # Hugging Face repo and GGUF variant; Splash reads the Hugging Face cache
+MODEL="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q3_K_S"   # Hugging Face repo and GGUF variant; Splash reads the Hugging Face cache
+DRAFT="incoai/Qwen3.6-35B-A3B-DFlash2"
 SPLASH=${SPLASH:-/opt/homebrew/bin/splash}
 LOG="$HOME/.splash/$TIER.log"
 
@@ -40,12 +38,13 @@ exec > >(
 
 exec "$SPLASH" serve \
   --model "$MODEL" \
-  --language-only `# the model has no vision tower; images reroute to the vision tier in ultron_admit` \
+  --draft-model "$DRAFT" `# DFlash2 speculative decoding for Qwen3.6-35B-A3B` \
+  --language-only `# the vision tier answers images` \
   --host 127.0.0.1 --port "$PORT" --no-webui `# loopback only, behind llama-swap` \
   --served-model-name "$TIER" `# the id llama-swap forwards` \
   --default-reasoning-effort medium \
   --thinking-token-budget 16384 `# cap on thinking, as opus; a request's thinking_token_budget overrides it` \
   --thinking-end-text $'I have thought about this long enough; the answer follows.\n</think>' `# turns the model toward its answer when the budget runs out (<=64 tokens)` \
   --idle-release off `# llama-swap owns the lifecycle (ttl 600)` \
-  --max-memory 16G `# Metal budget: ~11 GB weights + KV at 32 KiB/token (about 128K context); opus (<=34G) and haiku (~8 GB) share the box` \
+  --max-memory 18G `# Metal budget: ~15 GB weights + KV (about 73K context); opus (<=34G) and haiku share the box` \
   "${EXTRA[@]}"

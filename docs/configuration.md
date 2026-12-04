@@ -48,6 +48,7 @@ Template: [`litellm/env.example`](../litellm/env.example).
 | File | Values | Default | What |
 |---|---|---|---|
 | `~/.ultron/route-mode` | `auto`, `local-only`, `cloud-only` | `auto` | where new conversations may go |
+| `~/.ultron/route-mode-<tier>` | `auto`, `local-only`, `cloud-only` | `auto` | per-tier override of `route-mode` (the buttons on each Wanda tier card); `auto` follows the global switch, and `ultron/<tier>` ids ignore a tier's `cloud-only` |
 | `~/.ultron/admit-mode` | `enforce`, `shadow`, `off` | `shadow` | admission rewrites the model (`enforce`) or only logs (`shadow`) |
 | `~/.ultron/loop-breaker-mode` | `enforce`, `shadow`, `off` | `enforce` | loop breaker acts or only logs |
 | `~/.ultron/media-mode` | `enforce`, `shadow`, `off` | `shadow` | media prompts go to OmniRoute or only log |

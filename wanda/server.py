@@ -57,7 +57,7 @@ def _litellm_port():
 LITELLM = f"http://127.0.0.1:{_litellm_port()}"
 TIERS_CONF = HOME / ".litellm/tiers.conf"   # the local tiers (litellm/tiers.conf in the repo), in display order
 TIER_COLORS = ["#c39bd3", "#88c0d0", "#a3be8c", "#ebcb8b", "#d08770", "#b48ead", "#8fbcbb"]  # = ultron_tiers.COLORS
-_tiers = {"mtime": None, "names": ["opus", "sonnet", "haiku"], "colors": {}, "cloud_only": []}
+_tiers = {"mtime": None, "names": ["opus", "sonnet", "haiku"], "colors": {}, "cloud_only": [], "unrouted": []}
 
 
 def tier_names():
@@ -78,6 +78,8 @@ def tier_names():
                 _tiers["colors"] = {n: (cp[n].get("color") or "").strip() for n in names}
                 # local = no: no model on this Mac, requests go to the cloud overflow only (no llama-swap entry)
                 _tiers["cloud_only"] = [n for n in names if (cp[n].get("local") or "").strip().lower() in ("0", "no", "false", "off")]
+                # routed = no: a helper served only as ultron/<name> (the image judge), never a routing target
+                _tiers["unrouted"] = [n for n in names if (cp[n].get("routed") or "").strip().lower() in ("0", "no", "false", "off")]
         except (configparser.Error, OSError):
             pass
     return _tiers["names"]
@@ -477,7 +479,7 @@ class Collector:
         if ts - self._keepalive_t < 60:
             return
         self._keepalive_t = ts
-        if mode_state(next(m for m in MODES if m["key"] == "idleunload"))["value"] != "off":
+        if mode_state(next(m for m in all_modes() if m["key"] == "idleunload"))["value"] != "off":
             return
         for t in local_tier_names():
             if t in tiers and tiers[t]["state"] == IDLE and tiers[t].get("ttl"):   # ttl 0 never unloads
@@ -543,7 +545,7 @@ class Collector:
                 data["flow"] = flow_stats()
                 self._routing = {"t": ts, "data": data}
             except Exception as e:
-                self._routing = {"t": ts, "data": {"error": str(e), "modes": [mode_state(m) for m in MODES]}}
+                self._routing = {"t": ts, "data": {"error": str(e), "modes": [mode_state(m) for m in all_modes()]}}
         if ts - self._llm["t"] >= 3:
             try:
                 self._llm = {"t": ts, "data": llm_stats()}
@@ -698,12 +700,24 @@ def mode_state(m):
         value, source = (env, "env") if env in m["options"] else (m["default"], "default")
     out = {"key": m["key"], "label": m["label"], "help": m["help"], "options": m["options"],
            "value": value, "source": source}
-    out.update((k, m[k]) for k in ("warn", "panel") if k in m)
+    out.update((k, m[k]) for k in ("warn", "panel", "group") if k in m)
     return out
 
 
+def all_modes():
+    """MODES plus one route switch per routed local tier (~/.ultron/route-mode-<tier>), shown on that tier's card.
+    A tier's own local-only / cloud-only beats the global Route switch; auto follows it."""
+    return MODES + [
+        {"key": "route_" + t, "label": t.capitalize() + " route", "path": ULTRON_DIR / ("route-mode-" + t), "env": None,
+         "default": "auto", "options": ["auto", "local-only", "cloud-only"], "group": "route",
+         "help": "per-tier override of Route: auto follows the global Route switch · local-only: this tier never goes "
+                 "to cloud · cloud-only: claude-* requests for this tier go to its cloud combo (the local one can "
+                 "unload); ultron/" + t + " and x-route: private stay local"}
+        for t in local_tier_names() if t not in _tiers["unrouted"]]
+
+
 def set_mode(key, value, who):
-    m = next((x for x in MODES if x["key"] == key), None)
+    m = next((x for x in all_modes() if x["key"] == key), None)
     if not m:
         raise KeyError(key)
     if value not in m["options"]:
@@ -817,7 +831,7 @@ def routing_stats():
         rows = db.execute("SELECT mode, target, main, COUNT(*) FROM pins WHERE (main=1 AND last_seen>?) OR (main=0 AND last_seen>?)"
                           " GROUP BY mode, target, main", (now - PIN_IDLE_S["main"], now - PIN_IDLE_S["sub"])).fetchall()
         db.close()
-        admit_mode = next(mode_state(m)["value"] for m in MODES if m["key"] == "admit")
+        admit_mode = next(mode_state(m)["value"] for m in all_modes() if m["key"] == "admit")
         pin_mode = "enforce" if admit_mode == "enforce" else "shadow"
         pins["mode"] = pin_mode
         for mode, target, main, n in rows:
@@ -836,7 +850,7 @@ def routing_stats():
                      "tools": r.get("tools"), "mode": r.get("mode"), "model": r.get("model"),
                      "who": _short_key(r.get("key"))} for r in loops[::-1] if r.get("level")][:10]
 
-    return {"modes": [mode_state(m) for m in MODES], "h1": split(h1), "d1": split(admits),
+    return {"modes": [mode_state(m) for m in all_modes()], "h1": split(h1), "d1": split(admits),
             "new_h1": len(new_h1), "rules_h1": rules, "cloud_why_h1": why, "fallbacks_h1": fallbacks, "errors_24h": errors_24h, "recent": recent,
             "pins": pins, "loops_24h": levels, "recent_loops": recent_loops,
             "media": media_stats(), "rescue": rescue_stats(), "headroom": headroom_stats()}

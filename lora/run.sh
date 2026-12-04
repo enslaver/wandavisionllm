@@ -5,6 +5,8 @@
 # The base view is LORA_BASE, else ~/lora/base/<tier>-4bit (README, Setup).
 # CACHE_FROM=<earlier round> starts from that round's samples (~/lora/data/<round>/cache.jsonl) and samples nothing
 # new, so the tier needn't be loaded: same points, fresh split.
+# MAX_POINTS=N samples at most N new failure points, newest traces first (unset = all).
+# EVAL_N=samples per held-out point in the repeat-rate check (default 4).
 # Run on the Mac with the stack up (sampling uses the live tier through llama-swap), from the repo:
 #   nohup lora/run.sh v1 --iters 100 --save-every 25 > ~/lora/runs/v1.out 2>&1 &
 #   TIER=opus nohup lora/run.sh opus-v1 > ~/lora/runs/opus-v1.out 2>&1 &
@@ -29,7 +31,8 @@ if [[ -n $CACHE_FROM ]]; then
   MD=(--no-sample)
 fi
 print -r -- "$(date '+%T') sampling ($TIER${CACHE_FROM:+, cached from $CACHE_FROM}) -> $D"
-$PY make_dataset.py ~/.ultron/traces/*.json(N) ~/lora/traces/*.json(N) --out $D --tier $TIER $MD > $D.log 2>&1
+[[ -n $MAX_POINTS ]] && MD+=(--max-points $MAX_POINTS)
+$PY make_dataset.py ~/.ultron/traces ~/lora/traces --out $D --tier $TIER $MD > $D.log 2>&1
 tail -1 $D.log
 
 # Training, valloss and eval load the model next to the tiers: opus at 8k peaks ~36 GB and an
@@ -51,6 +54,6 @@ $PY valloss.py $D/valid.jsonl $R --base $BASE > $R-valloss.log 2>&1
 grep "val loss" $R-valloss.log || tail -5 $R-valloss.log
 
 print -r -- "$(date '+%T') repeat rate, base vs final adapter"
-$PY eval.py $D/valid.jsonl --adapter $R --base $BASE --n 4 > $R-eval.log 2>&1
+$PY eval.py $D/valid.jsonl --adapter $R --base $BASE --n ${EVAL_N:-4} > $R-eval.log 2>&1
 grep -E "^(base|adapter)" $R-eval.log || tail -5 $R-eval.log
 print -r -- "$(date '+%T') done"
