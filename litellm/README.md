@@ -68,7 +68,7 @@ repeated the same `bash` call 4,909 times over 9.8 hours), but frontier models l
   changed approach, and the 4th stalled in text, which `ultron_rescue.py` turns into a tool call.
 - **stop** uses LiteLLM's `mock_response`, so there is no backend call and no HTTP error (clients
   retry errors). LiteLLM's `/v1/messages` mock ignores `stream: true`, so stop replies are wrapped in
-  LiteLLM's own `FakeAnthropicMessagesStreamIterator` and streaming clients get proper SSE. If a
+  LiteLLM's own `FakeAnthropicMessagesStreamIterator` (under `llms/anthropic/messages/native/` on 1.110+) and streaming clients get proper SSE. If a
   LiteLLM upgrade moves those internals, the hook falls back to a model-written stop message.
 
 **Opt out per request:** header `x-loop-breaker: off`, or metadata `{"loop_breaker": "off"}`.
@@ -236,7 +236,8 @@ opus or fable.
 
 ### Cloud /v1/messages bridge
 
-LiteLLM 1.102.1 sends `/v1/messages` for an `openai/` deployment to the upstream `/v1/responses`.
+LiteLLM sends `/v1/messages` for an `openai/` deployment to the upstream `/v1/responses` (1.102.1
+through 1.110.0; 1.110 moved both bridge classes to `llms/anthropic/messages/`, and the patch follows).
 OmniRoute's `/v1/responses` drops `name` from gemini `function_call` items, so a client gets a
 `tool_use` with the right input and `name: ""` (a coding agent overflowed to `cloud/sonnet`, and
 OmniRoute picked a gemini model). It also adds its `memory_*` tools there in chat format, which some
@@ -246,6 +247,21 @@ runs when the module loads and sends `/v1/messages` for deployments on the cloud
 (`OMNIROUTE_BASE`) through LiteLLM's chat-completions bridge. Other `openai/` bases keep
 `/v1/responses` (the global `use_chat_completions_url_for_anthropic_messages` would move them all).
 `ULTRON_CHAT_BRIDGE=off` in `~/.litellm/env` restores LiteLLM's default.
+
+### Auto-mode safety checks (LiteLLM 1.110+)
+
+Claude Code's auto mode asks the server to check risky tool calls: its requests carry
+`safeguards: [{type: dangerous_tool_use, ...}]`, and a server that answers them returns
+`safeguard_results` on the same request at no extra charge. A gateway that ignores them makes
+every session fall back to Claude Code's own separately billed classifier calls, with a "this
+session isn't eligible" notice on the first checked action. LiteLLM 1.110+ answers the checks
+itself when `general_settings.safeguards_classifier_model` is set: it runs its bundled classifier
+prompt (transcript up to 24k characters plus the pending tool calls) through the router with a
+30-second budget. `deploy.py` sets it to `ultron/<helper>` (tiers.conf `[routing] helper`), an
+always-loaded tier, so no cold load sits in a permission decision. On the reference Mac the
+haiku tier passed a 4/4 probe of the exact prompt (a benign `npm test`, `curl | sh`,
+`cat ~/.ssh/id_rsa`, a mixed pair). Ineligible cases come back as `unavailable` verdicts, not
+errors. Check from a live session: `/status` → Auto mode server.
 
 ### Prompt caching
 
@@ -313,7 +329,7 @@ contents, command output): treat them like the conversations themselves. `ULTRON
 `ultron_headroom` compresses `messages` on every chat request, local tiers and `cloud/*` alike, with
 [headroom-ai](https://github.com/headroomlabs-ai/headroom) running in-process (no proxy, no extra port).
 
-- **Install:** `pip install headroom-ai` into LiteLLM's Python environment, then restart LiteLLM.
+- **Install:** switch it on (`~/.ultron/headroom-mode` = `on`), then `./deploy.py push litellm` installs `headroom-ai` into LiteLLM's Python environment (and again after a LiteLLM upgrade drops it) and restarts LiteLLM.
 - **Switch:** `~/.ultron/headroom-mode` = `on` | `off` (Wanda: Controls & routing → Headroom; missing =
   off), re-read every request. A request opts out with the header `x-headroom: off`.
 - **Local only:** the hook clears `HEADROOM_API_KEY` after init, so prompts never go to Headroom Cloud, and
@@ -348,6 +364,9 @@ assistant turn's `<think>` only after the last real user message, and two things
   leading `<think>` block. A Qwen3.8 template reads only `reasoning_content`, so those tiers don't
   get their thinking back by default: tiers with `reasoning_content = yes` (Qwen3.8) keep it in the message's
   `reasoning_content` and the `<think>` block is taken out of the content so it isn't rendered twice.
+  LiteLLM 1.110 flipped the default and keeps a string `reasoning_content` for every tier;
+  `patch_hosted_vllm_reasoning()` probes which behaviour it is running against (not the version) and
+  pops the field itself for the other tiers, so the result is the same on either release.
 
 Measured on a 41-message agent replay: 13 of 13 assistant turns keep their thinking (+595 prompt
 tokens), and at the point where the agent was stuck it repeated a failed command 3/5 times instead
@@ -364,7 +383,9 @@ Claude Code stored both halves as `{"__unparsedToolInput": {"raw": ...}}`, answe
 history). Two fixes in `ultron_admit.py`:
 
 - `patch_blank_delta_blocks()` runs when the module loads and wraps that method so an empty delta
-  never opens a block (no-op if LiteLLM moves it).
+  never opens a block. 1.110 moved the class to `llms/anthropic/messages/adapters/` and added its own
+  guard for nameless continuation chunks; both patched methods survived, so the wrap follows the
+  import (no-op if LiteLLM moves them again).
 - `repair_split_tool_calls()` runs in the deployment hook for every deployment, local and cloud:
   drops nameless calls and their results, rejoins the split arguments onto the call before when
   they parse as JSON, and keeps any reminder text from the dropped result.

@@ -332,7 +332,10 @@ def blocks(t: Tiers, home: str = "__HOME__") -> dict[str, str]:
                f"        evict_costs: {{{costs}}}   # higher = llama-swap keeps it loaded longer",
                "        sets:",
                f"          main: {_q(t.resident)}   # tiers.conf [routing] resident"]
-    return {"__TIERS_MODEL_LIST__": "\n".join(lm), "__TIERS_FALLBACKS__": "\n".join(fb),
+    # Claude Code auto mode's dangerous_tool_use checks (LiteLLM 1.110+): the helper tier answers them.
+    safeguards = ([f"safeguards_classifier_model: {_q('ultron/' + t.helper)}   # tiers.conf [routing] helper"]
+                  if t.helper else [])
+    return {"__TIERS_SAFEGUARDS__": "\n".join(safeguards), "__TIERS_MODEL_LIST__": "\n".join(lm), "__TIERS_FALLBACKS__": "\n".join(fb),
             "__TIERS_ALIASES__": "\n".join(alias), "__TIERS_RETRY_POLICY__": "\n".join(retry),
             "__TIERS_SWAP_MODELS__": "\n".join(sw),
             "__TIERS_SWAP_HOOKS__": "\n".join(hooks), "__TIERS_SWAP_ROUTING__": "\n".join(routing)}

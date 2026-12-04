@@ -904,7 +904,10 @@ def test_deployment_hook_repairs_split_calls_on_every_deployment():
 def test_blank_delta_patch_keeps_tool_arguments_in_one_block():
     pytest.importorskip("litellm.types.utils")   # the real LiteLLM, not this repo's litellm/ folder
     from litellm.types.utils import ModelResponseStream, StreamingChoices, Delta, ChatCompletionDeltaToolCall, Function
-    from litellm.llms.anthropic.experimental_pass_through.adapters.streaming_iterator import AnthropicStreamWrapper
+    try:  # 1.110+ layout, then 1.102-
+        from litellm.llms.anthropic.messages.adapters.streaming_iterator import AnthropicStreamWrapper
+    except Exception:
+        from litellm.llms.anthropic.experimental_pass_through.adapters.streaming_iterator import AnthropicStreamWrapper
     assert ua.patch_blank_delta_blocks()
 
     def ch(delta, finish=None):
@@ -1191,12 +1194,20 @@ def test_chat_bridge_is_the_cloud_endpoint_only(monkeypatch):
 
 def test_cloud_messages_take_chat_bridge(monkeypatch):
     pytest.importorskip("litellm.llms")   # the real LiteLLM, not this repo's litellm/ folder
-    from litellm.llms.anthropic.experimental_pass_through.adapters.handler import (
-        LiteLLMMessagesToCompletionTransformationHandler as ChatBridge,
-    )
-    from litellm.llms.anthropic.experimental_pass_through.responses_adapters.handler import (
-        LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
-    )
+    try:  # 1.110+ layout, then 1.102-
+        from litellm.llms.anthropic.messages.adapters.handler import (
+            LiteLLMMessagesToCompletionTransformationHandler as ChatBridge,
+        )
+        from litellm.llms.anthropic.messages.responses_adapters.handler import (
+            LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
+        )
+    except Exception:
+        from litellm.llms.anthropic.experimental_pass_through.adapters.handler import (
+            LiteLLMMessagesToCompletionTransformationHandler as ChatBridge,
+        )
+        from litellm.llms.anthropic.experimental_pass_through.responses_adapters.handler import (
+            LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
+        )
     monkeypatch.setenv("OMNIROUTE_BASE", "https://omniroute.example.com:20128/v1")
     assert ua.patch_omniroute_chat_bridge() and ua.patch_omniroute_chat_bridge()  # idempotent
     calls = []
@@ -1397,7 +1408,7 @@ def test_history_reasoning_content_for_fable():
     assert out[3] is a3
 
 
-def test_hosted_vllm_keeps_reasoning_content_only_for_fable():
+def test_hosted_vllm_keeps_reasoning_content_for_reasoning_content_tiers():
     # the repo's litellm/ folder is importable as a namespace package, so check the module itself
     mod = pytest.importorskip("litellm.llms.hosted_vllm.chat.transformation")
     HostedVLLMChatConfig = mod.HostedVLLMChatConfig
@@ -1406,10 +1417,15 @@ def test_hosted_vllm_keeps_reasoning_content_only_for_fable():
     msgs = lambda: [{"role": "user", "content": "hi"},
                     {"role": "assistant", "content": "x", "reasoning_content": "R",
                      "thinking_blocks": [{"type": "thinking", "thinking": "R"}]}]
-    out = cfg._transform_messages(msgs(), "fable")
+    # tiers.conf: opus and sonnet (Splash) read reasoning_content; haiku (mtplx) gets its thinking back
+    # as a leading <think> block, and fable is cloud-only, so the field must not survive for them.
+    out = cfg._transform_messages(msgs(), "opus")
     assert out[1]["reasoning_content"] == "R" and "thinking_blocks" not in out[1]
-    assert "reasoning_content" not in cfg._transform_messages(msgs(), "opus")[1]
-    assert asyncio.run(cfg._transform_messages(msgs(), "fable", is_async=True))[1]["reasoning_content"] == "R"
+    assert "reasoning_content" not in cfg._transform_messages(msgs(), "haiku")[1]
+    assert "reasoning_content" not in cfg._transform_messages(msgs(), "fable")[1]
+    res = cfg._transform_messages(msgs(), "opus", is_async=True)
+    out2 = asyncio.run(res) if asyncio.iscoroutine(res) else res
+    assert out2[1]["reasoning_content"] == "R"
 
 
 def test_mtplx_tiers_get_a_named_session_per_conversation(monkeypatch):
@@ -1581,3 +1597,36 @@ def test_effort_clamp_can_be_opted_out_with_a_header(monkeypatch):
     assert _deploy(hook, "c1", "hosted_vllm/haiku", max_tokens=10000, reasoning_effort="medium")["reasoning_effort"] == "low"
     hdr = {"proxy_server_request": {"headers": {"x-effort-clamp": "off"}}}
     assert _deploy(hook, "c2", "hosted_vllm/haiku", max_tokens=10000, reasoning_effort="medium", **hdr)["reasoning_effort"] == "medium"
+
+
+def test_per_tier_route_switch_overrides_the_global_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(ua, "ROUTE_MODE_FILE", str(tmp_path / "route-mode"))
+    assert ua.route_mode("opus") == "auto"
+    (tmp_path / "route-mode-opus").write_text("cloud-only\n")
+    assert ua.route_mode("opus") == "cloud-only" and ua.route_mode("sonnet") == "auto" and ua.route_mode() == "auto"
+    (tmp_path / "route-mode").write_text("local-only\n")
+    assert ua.route_mode("sonnet") == "local-only" and ua.route_mode("opus") == "cloud-only"  # tier beats global unless auto
+    (tmp_path / "route-mode-opus").write_text("auto\n")
+    assert ua.route_mode("opus") == "local-only"
+
+
+def test_per_tier_cloud_only_moves_only_that_tier(adm, tmp_path):
+    adm.fake = st(opus=(0, 0), sonnet=(0, 0), haiku=(0, 0))
+    (tmp_path / "route-mode-sonnet").write_text("cloud-only\n")
+    s = req(model="claude-sonnet-5", session="T1", cid="t1")
+    run(adm.admit(s, "anthropic_messages", "enforce"))
+    assert s["model"] == "cloud/sonnet"
+    o = req(model="claude-opus-5-5", session="T2", cid="t2")
+    run(adm.admit(o, "anthropic_messages", "enforce"))
+    assert o["model"] == "ultron/opus"
+
+
+def test_ultron_named_ignores_a_cloud_only_tier_switch(adm, tmp_path):
+    adm.fake = st(opus=(0, 0), sonnet=(0, 0), haiku=(0, 0))
+    (tmp_path / "route-mode-sonnet").write_text("cloud-only\n")
+    s = req(model="claude-sonnet-5", session="T3", cid="t3")
+    run(adm.admit(s, "anthropic_messages", "enforce"))
+    assert s["model"] == "cloud/sonnet"
+    u = req(model="ultron/sonnet", session="T3", cid="t4")   # same conversation, named directly
+    run(adm.admit(u, "anthropic_messages", "enforce"))
+    assert u["model"] == "ultron/sonnet"

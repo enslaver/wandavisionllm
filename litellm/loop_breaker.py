@@ -564,14 +564,27 @@ def _patch_anthropic_mock_streaming() -> bool:
     message_start / content_block_* / message_delta / message_stop SSE); wrap our stop
     replies with it. Only STREAM_MARK-prefixed mocks are affected. Returns False (and the
     hook falls back to a model-written stop message) if the internals moved.
+    1.110 moved the modules to llms.anthropic.messages.native.*; mock_response still
+    ignores stream there, and the new Fake iterator takes exactly the dict mock_response
+    returns, so the same wrap applies.
     """
-    try:
-        from litellm.llms.anthropic.experimental_pass_through.messages import handler
-        from litellm.llms.anthropic.experimental_pass_through.messages.fake_stream_iterator import (
-            FakeAnthropicMessagesStreamIterator,
+    handler = None
+    Fake = None
+    try:  # 1.110+
+        from litellm.llms.anthropic.messages.native import handler as _h
+        from litellm.llms.anthropic.messages.native.fake_stream_iterator import (
+            FakeAnthropicMessagesStreamIterator as _F,
         )
-    except ImportError:
-        return False
+        handler, Fake = _h, _F
+    except Exception:
+        try:  # 1.102-
+            from litellm.llms.anthropic.experimental_pass_through.messages import handler as _h
+            from litellm.llms.anthropic.experimental_pass_through.messages.fake_stream_iterator import (
+                FakeAnthropicMessagesStreamIterator as _F,
+            )
+            handler, Fake = _h, _F
+        except ImportError:
+            return False
     original = getattr(handler, "mock_response", None)
     if original is None or getattr(original, "_loop_breaker", False):
         return original is not None
@@ -580,7 +593,7 @@ def _patch_anthropic_mock_streaming() -> bool:
         text = kwargs.get("mock_response")
         if isinstance(text, str) and text.startswith(STREAM_MARK):
             kwargs["mock_response"] = text[len(STREAM_MARK):]
-            return FakeAnthropicMessagesStreamIterator(original(*args, **kwargs))
+            return Fake(original(*args, **kwargs))
         return original(*args, **kwargs)
 
     mock_response._loop_breaker = True  # type: ignore[attr-defined]

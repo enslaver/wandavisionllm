@@ -101,6 +101,10 @@ h2 .aside{margin-left:auto;font-family:var(--mono);letter-spacing:0;text-transfo
 .flight .pv{color:var(--dim)}
 .tier .note{font-family:var(--mono);font-size:11px;color:var(--dimmer);line-height:1.5}
 .tier .acts{display:flex;gap:6px;margin-top:auto}
+.tier .acts .rt{margin-left:auto;display:flex;gap:4px}
+.tier .acts .rt button{padding:6px 7px;letter-spacing:.06em}
+.tier .acts .rt button.cur{color:var(--green);border-color:var(--green)}
+.tier .acts .rt button.cur.warnish{color:var(--amber);border-color:var(--amber)}
 .tier .acts button,.bar-btn{background:var(--panel-2);color:var(--dim);border:1px solid var(--edge-2);border-radius:3px;
   padding:6px 10px;font-family:var(--legend);text-transform:uppercase;letter-spacing:.12em;font-size:10.5px;cursor:pointer}
 .tier .acts button.armed,.bar-btn.armed{border-color:var(--amber);color:#0b0d0f;background:var(--amber)}
@@ -452,6 +456,11 @@ function buildCard(t){
   const mem=meter(), ttl=meter();
   const note=el("div","note");
   const acts=el("div","acts"); const load=el("button",null,"Load"); const unload=el("button",null,"Unload"); acts.append(load,unload);
+  if(LOCALT().includes(t)){   // per-tier route switch (route-mode-<tier>): auto follows the global Route, bottom right of the card
+    const rt=el("div","rt"); rt.style.display="none"; rt.title=`${t} route: auto follows the global Route switch`; const btns={};
+    for(const o of ["auto","local-only","cloud-only"]){ const b=el("button",null,o); b.onclick=()=>{ if(!b.classList.contains("cur")) confirmPress(b,()=>setMode("route_"+t,o)); }; rt.appendChild(b); btns[o]=b; }
+    acts.appendChild(rt); modeBtns["route_"+t]={src:el("span"),btns,warn:WARNISH,rt};   // shown once the feed lists route_<tier>
+  }
   load.onclick=()=>tierAction(t,"load");
   unload.onclick=()=>confirmPress(unload,()=>tierAction(t,"unload"));
   c.append(head,model,big,flight,stats,mem.m,ttl.m,note,acts);
@@ -941,8 +950,10 @@ function paintFlagCards(flags){
     if(armed!==k.no){ const b=!f.value&&f.raw!=null; k.no.classList.toggle("cur", b); k.no.classList.toggle("warnish", b); k.no.textContent=(b?"● ":"")+"blocked"; }
   }
 }
+let modesBuilt=false;
 function buildModes(modes){
   for(const m of modes){
+    if(m.group==="route") continue;   // these live on the tier cards
     const box=el("div","mode"); const h=el("div","mh"); h.append(el("span","mn",m.label)); const src=el("span","src"); h.append(src);
     const seg=el("div","seg"); const btns={};
     for(const o of m.options){ const b=el("button",null,o); b.onclick=()=>{ if(!b.classList.contains("cur")) confirmPress(b,()=>setMode(m.key,o)); }; seg.appendChild(b); btns[o]=b; }
@@ -982,8 +993,8 @@ function fmtTargets(by){ return Object.entries(by||{}).sort((a,b)=>b[1]-a[1]).ma
 let rKey="";
 function renderRouting(r){
   if(!r) return;
-  if(!Object.keys(modeBtns).length && r.modes) buildModes(r.modes);
-  for(const m of r.modes||[]){ const k=modeBtns[m.key]; if(!k) continue; paintSeg(k.btns, m.value, k.warn);
+  if(!modesBuilt && r.modes){ modesBuilt=true; buildModes(r.modes); }
+  for(const m of r.modes||[]){ const k=modeBtns[m.key]; if(!k) continue; if(k.rt) k.rt.style.display=""; paintSeg(k.btns, m.value, k.warn);
     k.src.textContent = m.source==="panel" ? "live · ~/.ultron" : m.source==="env" ? "from ~/.litellm/env" : "default"; }
   if(r.error){ $("rstats").replaceChildren(el("div","quiet","routing stats unavailable — "+r.error)); return; }
   const md=r.media||{}, rs=r.rescue||{}, mv=k=>((r.modes||[]).find(m=>m.key===k)||{}).value||"?";
@@ -1193,7 +1204,7 @@ function render(p){
   if(p.tier_colors){ TIERS=Object.keys(p.tier_colors); Object.assign(TC, p.tier_colors); }
   CLOUD_ONLY = p.cloud_only||[];
   if(!barBuilt){ buildBar(); barBuilt=true; }
-  if(!flagsBuilt && p.flags && Object.keys(modeBtns).length){ buildFlagCards(p.flags); flagsBuilt=true; }
+  if(!flagsBuilt && p.flags && modesBuilt){ buildFlagCards(p.flags); flagsBuilt=true; }
   pushHist(p); pushDone(p.requests, p.ts);
   const L=lamps(p);
   for(const t of TIERS) if(p.tiers[t]) renderTier(t, p.tiers[t], p.ts);

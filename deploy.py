@@ -116,7 +116,8 @@ BLOCK_RE = re.compile(r"^([ \t]*)# (__TIERS_[A-Z_]+__)[ \t]*$", re.M)
 COMPONENTS = {
     "mtplx": {
         "src": "mtplx/bin", "dst": "~/.mtplx/bin", "files": sorted({TIERS.tier[n]["script"] for n in TIERS.local_names()}
-                                                                    | {"mtplx_effort.py", "tier-opus-tensorfold.sh", "tier-opus-qwen36.sh", "tier-sonnet-mtplx.sh"}),
+                                                                    | {"mtplx_effort.py", "tier-opus-tensorfold.sh", "tier-opus-qwen36.sh", "tier-opus-qwen38.sh",
+                                                                       "tier-sonnet-mtplx.sh", "tier-sonnet-swift.sh"}),
         "note": "tier scripts apply the next time llama-swap loads that tier",
     },
     "llama-swap": {
@@ -174,6 +175,12 @@ fi
 if ! $PY -c "import prisma" 2>/dev/null; then
   uv pip install --quiet --python $PY "prisma>=0.11.0,<1.0"
   echo "litellm: added prisma"
+fi
+# Headroom (opt-in, ~/.ultron/headroom-mode on): without headroom-ai the hook is a silent no-op, and a
+# `uv tool install --force` (above, or a LiteLLM upgrade) drops it, so put it back whenever Headroom is on.
+if [ "$(cat ~/.ultron/headroom-mode 2>/dev/null)" = on ] && ! $PY -c "import headroom" 2>/dev/null; then
+  uv pip install --quiet --python $PY headroom-ai
+  echo "litellm: added headroom-ai"
 fi
 if ! launchctl print "gui/$(id -u)/com.litellm.proxy" >/dev/null 2>&1; then
   echo "litellm: LaunchAgent not loaded yet; ./deploy.py push launchd starts it"

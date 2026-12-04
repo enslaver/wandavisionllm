@@ -19,9 +19,9 @@ LiteLLM 0.0.0.0:4000 ── hooks: stats → loop breaker → media → admissio
         │                                                   │
         ▼                                                   ▼
 llama-swap 127.0.0.1:8001                         cloud/<tier> (OmniRoute, optional)
-  ├─ opus    Qwen3.8-27B       Splash       200k ctx, thinking
-  ├─ sonnet  Swift 1.5 27B     Splash       110k ctx, thinking, tools (GGUF, MTP head)
-  └─ haiku   Qwen3.5-4B        mtplx (MTP)  always loaded, helper (titles, media check) (titles, media check)
+  ├─ opus    Qwen4-35B-A3B     Splash       200k ctx, thinking (GGUF, DFlash2 draft)
+  ├─ sonnet  Qwen3.6-35B-A3B   Splash       40k ctx, thinking, tools (GGUF, DFlash2 draft)
+  └─ haiku   Qwen3.5-4B        mtplx (MTP)  always loaded, helper (titles, media check, auto-mode checks)
 
 Wanda 127.0.0.1:8790 ── the dashboard, behind Caddy on :443 / :80
 ```
@@ -92,7 +92,7 @@ Together: WandaVision.
 Wanda samples the stack every second. Each tier card shows its state, decode or prefill speed,
 TTFT, MTP acceptance, cache hits, memory and the idle → unload countdown, with Load / Unload buttons:
 
-![Tier cards: fable and sonnet unloaded, opus and haiku idle with their last-request speeds](docs/images/wanda-tiers.png)
+![Tier cards: fable cloud only, sonnet unloaded, opus and haiku idle with their last-request speeds, each local tier with its auto / local-only / cloud-only route switch](docs/images/wanda-tiers.png)
 
 Every hook has a live switch (enforce / shadow / off, no restart), next to the last hour's and last
 day's traffic, pins, loops, media prompts and tool-call rescues:

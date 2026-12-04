@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
+### Added
+- Per-tier route switch: each local tier card in Wanda has auto / local-only / cloud-only buttons
+  (`~/.ultron/route-mode-<tier>`). A tier's own setting overrides the global Route switch; `auto`
+  follows it. `ultron/<tier>` ids stay local even when their tier is cloud-only.
+- Claude Code auto mode's server-side safety checks are answered by the gateway (LiteLLM 1.110+
+  `safeguards_classifier_model`, set to the `[routing] helper` tier), so sessions behind it stay
+  eligible and Claude Code doesn't send separately billed classifier calls.
+- `lora/make_dataset.py --max-points N` caps new samples per run (the cache resumes later), samples
+  the K candidates concurrently, and accepts trace directories (newest first). `run.sh` passes
+  `MAX_POINTS` and `EVAL_N`.
+
+### Changed
+- LiteLLM 1.110.0 is the tested version. The `/v1/messages` bridge patches, the loop breaker's
+  streaming stop and the `reasoning_content` patch follow LiteLLM's new module layout and still work
+  on 1.102.
+- Example opus tier: Qwen4-35B-A3B (Q4_K_M GGUF) on Splash 1.7.6 with a DFlash2 draft. Example sonnet
+  tier: Qwen3.6-35B-A3B (UD-Q3_K_S GGUF) on Splash with a DFlash2 draft, 40k input context. The
+  previous dense 27B scripts stay as `tier-opus-qwen38.sh` and `tier-sonnet-swift.sh`.
+- `./deploy.py push litellm` reinstalls `headroom-ai` when Headroom is on and a LiteLLM reinstall
+  dropped it.
+
+### Fixed
+- The `reasoning_content` patch for hosted_vllm no longer leaks the field to tiers that read their
+  thinking from content on LiteLLM 1.105+.
+
 ## [0.5.1] - 2026-11-14
 
 ### Fixed
@@ -204,7 +231,8 @@ First public release.
 - CI (tests on Python 3.9 and 3.12, ruff, shell syntax, config rendering and validation) and a
   tag-driven release workflow.
 
-[Unreleased]: https://github.com/enslaver/wandavisionllm/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/enslaver/wandavisionllm/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/enslaver/wandavisionllm/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/enslaver/wandavisionllm/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/enslaver/wandavisionllm/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/enslaver/wandavisionllm/compare/v0.2.0...v0.4.0

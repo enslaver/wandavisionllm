@@ -23,10 +23,10 @@ Supporting pieces, both optional:
 
 | Component | Version |
 |---|---|
-| LiteLLM | 1.102.1 |
+| LiteLLM | 1.110.0 |
 | llama-swap | v260 |
-| mtplx | 2.12.0 |
-| Splash | 1.3.2 |
+| mtplx | 2.13.2 |
+| Splash | 1.7.6 |
 | Caddy | 2.11.4 |
 | Python (system) | 3.9.6 |
 
@@ -37,15 +37,17 @@ The example tier scripts in `mtplx/bin/`:
 | Tier | Model | Runtime | Weights | Cache cap | Context | Vision |
 |---|---|---|---|---|---|---|
 | fable | none: cloud only (`local = no`, answered by its `cloud` model) | — | — | — | — | — |
-| opus | Qwen3.8-27B, MLX 4-bit (`mlx-community/Qwen3.8-27B-4bit`) | Splash (DFlash2 draft trees) | ~16 GB + draft | `--max-memory 34G`: ~18.6 GB fixed + KV at 32 KiB/token (256k ≈ 8.5 GB) | 200k input (262k window) | no |
-| sonnet | Swift 1.5 Qwen3.8-27B, IQ3_XXS GGUF with MTP head (`ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF`) | Splash | ~10.4 GB | `--max-memory 16G`: ~11 GB weights + KV at 32 KiB/token | 110k input (about 128K fits) | no |
+| opus | Qwen4-35B-A3B (MoE, 3B active), Q4_K_M GGUF (`lmstudio-community/Qwen4-35B-A3B-GGUF`) | Splash (RadixArk DFlash2 draft) | 36 GB file, of which ~11.5 GB (the PLE n-gram table) stays on disk; `--ple-memory 2G` caches its rows | `--max-memory 34G` | 200k input (262k window) | no |
+| sonnet | Qwen3.6-35B-A3B (MoE, 3B active), UD-Q3_K_S GGUF (`unsloth/Qwen3.6-35B-A3B-GGUF`) | Splash (incoai DFlash2 draft) | ~15 GB | `--max-memory 18G` (bounds the KV) | 40k input (73,713-token window) | no |
 | haiku | Qwen3.5-4B, MTPLX Optimized-Speed (`Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed`) | mtplx (MTP) | ~2.6 GB | 3 GB session bank | 262k | no |
 
-On 64 GB, opus fits resident with sonnet and haiku (~34 GB + ~16 GB + ~8 GB at the caps; less in practice):
-`resident = (opus | judge) & sonnet & haiku`. Opus still wants the machine to itself past ~128k tokens of
-context. Measured on the reference Mac with a 4-bit Qwen3.8-27B checkpoint on TensorFold (opus's model ran
-there before Splash; Splash's KV is about half the size, 32 KiB/token against 64 KiB/token, so the same
-context takes less memory):
+On the reference Mac, opus runs resident with sonnet and haiku (34 GB + 18 GB caps + haiku):
+`resident = (opus | judge) & sonnet & haiku`. On the reference Mac an abliterated build of the same opus
+model scored 23/24 on `litellm/bench.py` at a median 247 tok/s (29 s cold load), and an IQ3_M build of the
+sonnet model 23/24 at a median 191 tok/s (20 s cold load).
+
+Long contexts cost memory fast. Measured on the reference Mac with the previous opus model (a dense 4-bit
+Qwen3.8-27B) on TensorFold, whose KV is about twice Splash's (64 KiB/token against 32 KiB/token):
 
 | Opus context | Decode | Peak memory |
 |---|---|---|
@@ -84,8 +86,8 @@ mode `local-only` swaps instead).
 | 16–24 GB | Qwen3.5-9B MTPLX (~8.7 GB) | Qwen3.5-4B MTPLX (~2.6 GB) | Qwen3.5-2B GGUF on llama-server (`unsloth/Qwen3.5-2B-GGUF:Q4_K_M`, ~1.3 GB) | `opus \| (sonnet & haiku)` |
 | 32 GB | Qwen3.5-9B MTPLX (~8.7 GB) | Qwen3.5-4B MTPLX (~2.6 GB) | Qwen3.5-2B GGUF on llama-server (~1.3 GB) | `opus & sonnet & haiku` |
 | 48 GB | Qwen3.6-35B-A3B MTPLX (~21 GB) | Qwen3.5-9B MTPLX (~8.7 GB) | Qwen3.5-4B MTPLX (~2.6 GB) | `(opus \| sonnet) & haiku` |
-| 64 GB | Qwen3.8-27B 4-bit on Splash (~16 GB + draft) | Swift 1.5 27B GGUF on Splash (~10.4 GB) | Qwen3.5-4B MTPLX | `(opus \| judge) & sonnet & haiku` |
-| 128 GB | Qwen3.8-27B 4-bit on Splash, full 200k input | Swift 1.5 27B GGUF on Splash | Qwen3.5-4B MTPLX | `(opus \| judge) & sonnet & haiku` |
+| 64 GB | Qwen3.8-27B 4-bit on Splash (~16 GB + draft, `tier-opus-qwen38.sh`) | Swift 1.5 27B GGUF on Splash (~10.4 GB, `tier-sonnet-swift.sh`, `context = 110000`) | Qwen3.5-4B MTPLX | `(opus \| judge) & sonnet & haiku` |
+| 96–128 GB | Qwen4-35B-A3B Q4_K_M on Splash (the example) | Qwen3.6-35B-A3B UD-Q3_K_S on Splash (the example) | Qwen3.5-4B MTPLX | `(opus \| judge) & sonnet & haiku` |
 
 Fable is a cloud-only tier in every row (`local = no`): it takes no memory, so it never appears in
 `resident =`. Below 64 GB, delete the `[judge]` section from `tiers.conf` and give the smaller rows
