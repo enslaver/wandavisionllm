@@ -9,7 +9,7 @@ on local model tiers instead of the cloud. Agents that get stuck repeating a too
 stopped by the proxy, conversations overflow to a cloud provider only when the Mac can't take them,
 and a realtime dashboard (Wanda) shows what every model is doing.
 
-![Wanda: status lamps, traffic from an agent through LiteLLM to the four local tiers and the cloud overflow, and the live tier cards](docs/images/wanda.png)
+![Wanda: status lamps, traffic from agents through LiteLLM to the local tiers and the cloud overflow, and the live tier cards](docs/images/wanda.png)
 
 ```
 any machine's Claude Code / pi / Hermes / opencode / OpenAI SDK
